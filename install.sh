@@ -4,6 +4,7 @@
 set -euo pipefail
 
 DIR="${FLOP_HOME:-$HOME/flop-agent}"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 EXPECTED="5EZHiwMhEJc976bainudcyx34fRwA9zJHTBmQKpEoCFFrJ38"
 
 command -v node >/dev/null || { echo "node not found (need >= 18)"; exit 1; }
@@ -18,7 +19,7 @@ cd "$DIR"
 [ -f package.json ] || npm init -y >/dev/null
 npm install --no-audit --no-fund @flop-labs/cli@0.10.5 @polkadot/api @polkadot/util-crypto
 
-cp -f "$(dirname "$0")/flop-daily.sh" "$(dirname "$0")/recovery-timeout.mjs" "$DIR/"
+cp -f "$SCRIPT_DIR/flop-daily.sh" "$SCRIPT_DIR/recovery-timeout.mjs" "$DIR/"
 chmod 700 "$DIR/flop-daily.sh"
 
 echo
