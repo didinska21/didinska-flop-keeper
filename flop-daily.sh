@@ -19,6 +19,14 @@ ENDPOINT="https://edge-01.f.tensormesh.app"   # https:// REQUIRED (bare host = I
 MODEL="qwen/qwen3-8b"
 MAX_FLOP="${FLOP_MAX_FLOP:-0.5}"   # override via env for supervised tests (official miner minEscrow is 3.5)
 VIA="${FLOP_VIA:-force}"           # override via env (CLI default is auto = offer path)
+WINDOW_MODE="${FLOP_WINDOW_MODE:-0}"   # 1 = fee-window hunter (Bos-approved 2026-12-02): the miner's
+                                       # minimum escrow floats with chain fees (10 FLOP at 3x fees);
+                                       # fire only when the chain looks quiet, <=1 shot/day,
+                                       # stop on first settle or after 10 failed attempts.
+QUIET_MAX_AVG="${FLOP_QUIET_MAX_AVG:-6}"  # fire only when avg tx/block over last 20 blocks <= this
+                                          # (busy reference: 12.2 avg while fees were 3x normal)
+WINDOW_STATE="$DIR/window-state.json"
+MAX_ATTEMPTS="10"
 MAX_TOKENS="200"
 MAX_DURATION="300"
 MIN_FREE_FLOP="1.2"                            # skip session below this free balance
@@ -81,12 +89,45 @@ if [ -f "$DIR/recovery-timeout.mjs" ] && [ -s "$LAST_CH_FILE" ]; then
   fi
 fi
 
-# 2) One short paid session (skipped when balance is at/below the floor).
+# 1b) Fee-window gate (window mode only): decide whether today gets a shot.
+FIRE="yes"
+ATTEMPTS_W="0"
+if [ "$WINDOW_MODE" = "1" ]; then
+  [ -f "$WINDOW_STATE" ] || echo '{"attempts":0,"last_fire_day":"","settled":false}' >"$WINDOW_STATE"
+  SETTLED_W="$(jq -r '.settled // false' "$WINDOW_STATE" 2>/dev/null || echo false)"
+  ATTEMPTS_W="$(jq -r '.attempts // 0' "$WINDOW_STATE" 2>/dev/null || echo 0)"
+  LAST_FIRE_W="$(jq -r '.last_fire_day // ""' "$WINDOW_STATE" 2>/dev/null || echo '')"
+  if [ "$SETTLED_W" = "true" ]; then
+    FIRE="no"; note "window: already settled — standing down"
+  elif [ "${ATTEMPTS_W:-0}" -ge "$MAX_ATTEMPTS" ]; then
+    FIRE="no"; note "window: attempt cap $MAX_ATTEMPTS reached — standing down"
+  elif [ "$LAST_FIRE_W" = "$DAY" ]; then
+    FIRE="no"; note "window: already fired today ($DAY) — one shot per day"
+  else
+    AVG="$(curl -fsS --max-time 20 'https://testnet.flopscan.io/api/blocks?limit=20' 2>/dev/null \
+      | jq -r '.data | map((.transactions // []) | length) | (add / length)' 2>/dev/null || echo unknown)"
+    note "window: chain activity avg_tx_block=${AVG} (fire threshold <= $QUIET_MAX_AVG)"
+    if [ "$AVG" = "unknown" ]; then
+      FIRE="no"; note "window: activity unknown — not firing blind"
+    elif awk "BEGIN{exit !($AVG > $QUIET_MAX_AVG)}"; then
+      FIRE="no"; note "window: chain still busy — holding fire"
+    fi
+  fi
+fi
+FLOOR="$MIN_FREE_FLOP"
+if [ "$WINDOW_MODE" = "1" ]; then
+  FLOOR="$(awk -v m="$MAX_FLOP" 'BEGIN{printf "%.2f", m + 0.45}')"
+fi
+
+# 2) One short paid session (skipped when the gate holds fire or the balance
+#    is at/below the floor guard).
 SESSION_FILE="$LOG_DIR/session-$DAY.json"
 SESSION_OK="skipped"
 SETTLE=""
-if [ "$BAL_BEFORE" != "unknown" ] && awk "BEGIN{exit !($BAL_BEFORE < $MIN_FREE_FLOP)}"; then
-  note "session skipped: free balance $BAL_BEFORE FLOP below floor guard $MIN_FREE_FLOP"
+if [ "$FIRE" = "no" ]; then
+  note "session skipped by window gate"
+elif [ "$BAL_BEFORE" != "unknown" ] && awk "BEGIN{exit !($BAL_BEFORE < $FLOOR)}"; then
+  note "session skipped: free balance $BAL_BEFORE FLOP below floor guard $FLOOR"
 else
   note "session start: prompt[$IDX] escrow<=$MAX_FLOP duration<=$MAX_DURATION"
   timeout 900 $F session run \
@@ -105,6 +146,14 @@ else
   CH_ID="$(jq -r '[.. | objects | (.channel // .channelId // empty) | select(type=="string" and test("^0x[0-9a-fA-F]{64}$"))] | first // ""' "$SESSION_FILE" 2>/dev/null)"
   [ -n "$CH_ID" ] && printf '%s\n' "$CH_ID" >"$LAST_CH_FILE"
   note "session done: ok=$SESSION_OK settle=${SETTLE:-none} channel=${CH_ID:-none} (raw: $SESSION_FILE)"
+  if [ "$WINDOW_MODE" = "1" ]; then
+    NEW_ATTEMPTS=$(( ${ATTEMPTS_W:-0} + 1 ))
+    SETTLED_NEW="false"; [ "$SESSION_OK" = "true" ] && SETTLED_NEW="true"
+    jq -n --argjson a "$NEW_ATTEMPTS" --arg d "$DAY" --argjson s "$SETTLED_NEW" \
+      '{attempts:$a, last_fire_day:$d, settled:$s}' \
+      >"$WINDOW_STATE.tmp" && mv "$WINDOW_STATE.tmp" "$WINDOW_STATE"
+    note "window: attempt $NEW_ATTEMPTS/$MAX_ATTEMPTS recorded, settled=$SETTLED_NEW"
+  fi
 fi
 
 # 3) Verify + write status.
