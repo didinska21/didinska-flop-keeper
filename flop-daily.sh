@@ -27,6 +27,9 @@ QUIET_MAX_AVG="${FLOP_QUIET_MAX_AVG:-6}"  # fire only when avg tx/block over las
                                           # (busy reference: 12.2 avg while fees were 3x normal)
 WINDOW_STATE="$DIR/window-state.json"
 MAX_ATTEMPTS="10"
+SOURCE="${FLOP_SOURCE:-tensormesh}"   # flopmesh = community offer indexer (Bos-approved 2026-12-02):
+                                      # in window mode the script picks a live signed offer itself
+DRY_RUN="${FLOP_DRY_RUN:-0}"          # 1 = decide + log everything, never fire (smoke tests)
 MAX_TOKENS="200"
 MAX_DURATION="300"
 MIN_FREE_FLOP="1.2"                            # skip session below this free balance
@@ -40,7 +43,11 @@ exec 9>"$DIR/.daily.lock"
 flock -n 9 || { echo "$(date -Is) another daily run holds the lock; exit" >>"$LOG_DIR/daily.log"; exit 0; }
 
 export FLOP_PW="$(cat "$DIR/wallet.password")"
-export FLOP_INDEXER_URL="https://flop.tensormesh.app"
+if [ "$SOURCE" = "flopmesh" ]; then
+  export FLOP_INDEXER_URL="https://flopmesh.com"
+else
+  export FLOP_INDEXER_URL="https://flop.tensormesh.app"
+fi
 F="$FLOP_BIN --network testnet --keystore $DIR/wallet.json --password-env FLOP_PW"
 
 # Rotating real micro-questions (one per day-of-year).
@@ -103,14 +110,21 @@ if [ "$WINDOW_MODE" = "1" ]; then
     FIRE="no"; note "window: attempt cap $MAX_ATTEMPTS reached — standing down"
   elif [ "$LAST_FIRE_W" = "$DAY" ]; then
     FIRE="no"; note "window: already fired today ($DAY) — one shot per day"
-  else
-    AVG="$(curl -fsS --max-time 20 'https://testnet.flopscan.io/api/blocks?limit=20' 2>/dev/null \
-      | jq -r '.data | map((.transactions // []) | length) | (add / length)' 2>/dev/null || echo unknown)"
-    note "window: chain activity avg_tx_block=${AVG} (fire threshold <= $QUIET_MAX_AVG)"
-    if [ "$AVG" = "unknown" ]; then
-      FIRE="no"; note "window: activity unknown — not firing blind"
-    elif awk "BEGIN{exit !($AVG > $QUIET_MAX_AVG)}"; then
-      FIRE="no"; note "window: chain still busy — holding fire"
+  elif [ "$SOURCE" = "flopmesh" ]; then
+    # No proxy gate (Bos-approved 2026-12-02): the attempt itself is the probe —
+    # the miner replies with the exact current gas-covering minimum. Pick the
+    # largest live signed offer within our escrow cap to get closest to it.
+    SEL="$(curl -fsS --max-time 25 'https://flopmesh.com/api/session-offers' 2>/dev/null \
+      | jq -r --argjson cap "$MAX_FLOP" \
+        '[.data[] | select(.routable == true and ((.capacity_free_slots // 0) >= 1)
+                    and (((.offer.minEscrow | tonumber) / 1e18) <= $cap)]
+         | sort_by((.offer.minEscrow | tonumber)) | last
+         | if . == null then "" else "\(.offer.miner)|\(.endpoint)|\(.model_slug)" end' 2>/dev/null)"
+    if [ -n "$SEL" ]; then
+      MINER="${SEL%%|*}"; SEL_REST="${SEL#*|}"; ENDPOINT="${SEL_REST%%|*}"; MODEL="${SEL_REST##*|}"
+      note "window: flopmesh offer selected miner=$MINER endpoint=$ENDPOINT model=$MODEL"
+    else
+      FIRE="no"; note "window: flopmesh offered nothing within cap $MAX_FLOP — not firing"
     fi
   fi
 fi
@@ -126,11 +140,16 @@ SESSION_OK="skipped"
 SETTLE=""
 if [ "$FIRE" = "no" ]; then
   note "session skipped by window gate"
+elif [ "$DRY_RUN" = "1" ]; then
+  note "dry run: would fire now (miner=$MINER endpoint=$ENDPOINT model=$MODEL escrow<=$MAX_FLOP via=$VIA source=$SOURCE) — no session started"
 elif [ "$BAL_BEFORE" != "unknown" ] && awk "BEGIN{exit !($BAL_BEFORE < $FLOOR)}"; then
   note "session skipped: free balance $BAL_BEFORE FLOP below floor guard $FLOOR"
 else
   note "session start: prompt[$IDX] escrow<=$MAX_FLOP duration<=$MAX_DURATION"
-  timeout 900 $F session run \
+  # Offer-opened channels live by the OFFER's duration (1200s), and an unserved
+  # channel only refunds at expiry — allow 1800s so the CLI's own recovery can
+  # finish inside the run (the stale-channel recovery above is the backstop).
+  timeout 1800 $F session run \
     --miner "$MINER" --endpoint "$ENDPOINT" --model "$MODEL" \
     --prompt "$PROMPT" --max-flop "$MAX_FLOP" --max-tokens "$MAX_TOKENS" \
     --max-duration "$MAX_DURATION" --via "$VIA" --json \
