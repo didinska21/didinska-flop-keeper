@@ -18,6 +18,7 @@ MINER="5Hmtfq6pvbGLQnjmrcTuQX87anHmXKsS464Y7vAUBBJmhj9y"
 ENDPOINT="https://edge-01.f.tensormesh.app"   # https:// REQUIRED (bare host = Invalid URL)
 MODEL="qwen/qwen3-8b"
 MAX_FLOP="${FLOP_MAX_FLOP:-0.5}"   # override via env for supervised tests (official miner minEscrow is 3.5)
+VIA="${FLOP_VIA:-force}"           # override via env (CLI default is auto = offer path)
 MAX_TOKENS="200"
 MAX_DURATION="300"
 MIN_FREE_FLOP="1.2"                            # skip session below this free balance
@@ -91,7 +92,7 @@ else
   timeout 900 $F session run \
     --miner "$MINER" --endpoint "$ENDPOINT" --model "$MODEL" \
     --prompt "$PROMPT" --max-flop "$MAX_FLOP" --max-tokens "$MAX_TOKENS" \
-    --max-duration "$MAX_DURATION" --via force --json \
+    --max-duration "$MAX_DURATION" --via "$VIA" --json \
     >"$SESSION_FILE" 2>"$LOG_DIR/session-$DAY.err.log"
   if jq -e '(.ok == true) or (.cooperative == true)' "$SESSION_FILE" >/dev/null 2>&1; then
     SESSION_OK="true"
