@@ -17,7 +17,7 @@ ADDR="5EZHiwMhEJc976bainudcyx34fRwA9zJHTBmQKpEoCFFrJ38"
 MINER="5Hmtfq6pvbGLQnjmrcTuQX87anHmXKsS464Y7vAUBBJmhj9y"
 ENDPOINT="https://edge-01.f.tensormesh.app"   # https:// REQUIRED (bare host = Invalid URL)
 MODEL="qwen/qwen3-8b"
-MAX_FLOP="0.5"
+MAX_FLOP="${FLOP_MAX_FLOP:-0.5}"   # override via env for supervised tests (official miner minEscrow is 3.5)
 MAX_TOKENS="200"
 MAX_DURATION="300"
 MIN_FREE_FLOP="1.2"                            # skip session below this free balance
