@@ -17,7 +17,7 @@ mkdir -p "$DIR/logs"
 chmod 700 "$DIR"
 cd "$DIR"
 [ -f package.json ] || npm init -y >/dev/null
-npm install --no-audit --no-fund @flop-labs/cli@0.10.5 @polkadot/api @polkadot/util-crypto
+npm install --no-audit --no-fund @flop-labs/cli@0.11.0 @polkadot/api @polkadot/util-crypto
 
 cp -f "$SCRIPT_DIR/flop-daily.sh" "$SCRIPT_DIR/recovery-timeout.mjs" "$DIR/"
 chmod 700 "$DIR/flop-daily.sh"

@@ -117,7 +117,7 @@ if [ "$WINDOW_MODE" = "1" ]; then
     SEL="$(curl -fsS --max-time 25 'https://flopmesh.com/api/session-offers' 2>/dev/null \
       | jq -r --argjson cap "$MAX_FLOP" \
         '[.data[] | select(.routable == true and ((.capacity_free_slots // 0) >= 1)
-                    and (((.offer.minEscrow | tonumber) / 1e18) <= $cap)]
+                    and (((.offer.minEscrow | tonumber) / 1e18) <= $cap))]
          | sort_by((.offer.minEscrow | tonumber)) | last
          | if . == null then "" else "\(.offer.miner)|\(.endpoint)|\(.model_slug)" end' 2>/dev/null)"
     if [ -n "$SEL" ]; then
